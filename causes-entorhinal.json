@@ -383,6 +383,23 @@
       ]
     },
     {
+      "code": "ask_move_project_and_end_links",
+      "as": "sentence",
+      "about": "Asked before moving a project into a workspace and ending one or more reporting links. Name the first Fonso and who they no longer report to, then the second if present. Include each person's workspace and the count of any further links when present.",
+      "values": [
+        { "name": "name", "type": "name" },
+        { "name": "workspace", "type": "name" },
+        { "name": "computer", "type": "name" },
+        { "name": "fonso", "type": "name" },
+        { "name": "supervisor", "type": "name" },
+        { "name": "report_workspace", "type": "name", "optional": true },
+        { "name": "fonso_2", "type": "name", "optional": true },
+        { "name": "supervisor_2", "type": "name", "optional": true },
+        { "name": "report_workspace_2", "type": "name", "optional": true },
+        { "name": "more", "type": "count", "optional": true }
+      ]
+    },
+    {
       "code": "ask_move_project_to_workspace",
       "as": "sentence",
       "about": "Asked on a paired phone before a project is moved into an existing workspace.",

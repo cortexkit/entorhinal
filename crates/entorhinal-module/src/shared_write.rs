@@ -4237,7 +4237,9 @@ impl ProjectsHandler {
                 None
             };
         if direct {
-            let assignment_computer = phone_assign.then(|| self.paired_prompt_target());
+            let assignment_computer = (phone_assign
+                || (paired_project && request.method == super::record_creation::ASSIGN))
+                .then(|| self.paired_prompt_target());
             if let Some((write, paths)) = prepared
                 .as_ref()
                 .and_then(|write| write.folder_access_paths().map(|paths| (write, paths)))
@@ -4372,10 +4374,11 @@ impl ProjectsHandler {
                                 ),
                             });
                         }
-                        if let Some(Write::Assign(write, _)) = check
-                            .as_ref()
-                            .filter(|_| summary_suffix.is_some() || assign_computer.is_some())
-                        {
+                        if let Some(Write::Assign(write, _)) = check.as_ref().filter(|write| {
+                            summary_suffix.is_some()
+                                || assign_computer.is_some()
+                                || matches!(write, Write::Assign(req, _) if req.uses_move_preview())
+                        }) {
                             return Ok(
                                 match write.precheck(
                                     store,
@@ -4386,22 +4389,13 @@ impl ProjectsHandler {
                                         (AgentPrecheck::Cached(body), None)
                                     }
                                     WorkspaceAssignmentPrecheck::Ready(plan) => {
-                                        let summary = if let Some(computer) = &assign_computer {
-                                            let (name, workspace) =
-                                                plan.named_destination().expect(
-                                                    "phone placement names an existing workspace",
-                                                );
-                                            super::record_creation::assignment_question(
-                                                name, workspace, computer,
-                                            )
-                                            .summary()
-                                        } else {
-                                            plan.summary().to_owned()
-                                        };
-                                        (
-                                            AgentPrecheck::Ready(summary),
-                                            Some(Write::Assign(write.clone(), Some(plan))),
-                                        )
+                                        let prompt = super::record_creation::assignment_prompt(
+                                            &plan,
+                                            assign_computer.as_deref(),
+                                            phone_assign,
+                                            summary_suffix.as_deref(),
+                                        );
+                                        (prompt, Some(Write::Assign(write.clone(), Some(plan))))
                                     }
                                 },
                             );
@@ -4518,14 +4512,11 @@ impl ProjectsHandler {
                         (question.summary() == checked.summary()).then(|| question.words())
                     }
                     Some(Write::Assign(_, Some(plan))) if phone_assign => {
-                        let (name, workspace) = plan
-                            .named_destination()
-                            .expect("phone placement names an existing workspace");
                         let computer = assignment_computer
                             .as_deref()
                             .expect("phone placement names the computer");
                         Some(
-                            super::record_creation::assignment_question(name, workspace, computer)
+                            super::record_creation::assignment_phone_question(plan, computer)
                                 .words(),
                         )
                     }
@@ -4536,6 +4527,7 @@ impl ProjectsHandler {
                     && !phone_register
                     && !phone_assign
                     && !create_workspace
+                    && !matches!(&prepared, Some(Write::Assign(_, Some(plan))) if !plan.links().is_empty())
                     && !ALWAYS_PROMPT_FOLDER_WRITES.contains(&request.method.as_str())
                     && (phone_project
                         || matches!(
@@ -4928,7 +4920,11 @@ impl ProjectsHandler {
             self.commits.notify_waiters();
             return self.record_mutation(Ok(body));
         }
-        if approval.is_some() || creating || matches!(&prepared, Some(Write::Folder(_, Some(_)))) {
+        if approval.is_some()
+            || creating
+            || matches!(&prepared, Some(Write::Folder(_, Some(_))))
+            || matches!(&prepared, Some(Write::Assign(req, _)) if req.uses_move_preview())
+        {
             let before = store.generation().map_err(storage_error)?;
             let body = prepared.unwrap().run(
                 &store,

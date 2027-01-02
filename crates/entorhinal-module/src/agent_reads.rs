@@ -2105,6 +2105,7 @@ mod tests {
             "resolve_project_id",
             "project.computers",
             "project.computers_watch",
+            crate::record_creation::MOVE_PREVIEW,
             "project.remove_preview",
             "workspace.remove_preview",
             "project.merge_preview",

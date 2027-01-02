@@ -2,7 +2,7 @@
 //! residence, personas, wake policies or authority grants.
 
 mod avatars;
-mod carry;
+pub(crate) mod carry;
 mod claims;
 pub mod consent;
 #[cfg(test)]

@@ -1242,7 +1242,12 @@ impl super::JournalWriter<'_> {
         req: AssignWorkspaceRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
-        self.assign_workspace_at_checked(req, now, crate::project_unplace::AssignmentCheck::None)
+        self.assign_workspace_at_checked(
+            req,
+            now,
+            crate::project_unplace::AssignmentCheck::None,
+            Default::default(),
+        )
     }
 
     pub(crate) fn assign_workspace_at_checked(
@@ -1250,17 +1255,23 @@ impl super::JournalWriter<'_> {
         mut req: AssignWorkspaceRequest,
         now: i64,
         check: crate::project_unplace::AssignmentCheck<'_>,
+        options: crate::project_unplace::MoveOptions,
     ) -> Result<Vec<u8>, RegistryError> {
+        use crate::agent::supervisors::{crossing_link_refusal, project_crossing_links};
+        use crate::project_move::{MovePreview, ProjectPlacement};
         req.workspace_id = validate_workspace_id(&req.workspace_id)?;
         let key = req.request_key.clone();
         let actor = req.actor.clone().unwrap_or_else(|| "module".into());
         let mut payload =
             serde_json::to_value(&req).map_err(|e| domain("encode_failed", e.to_string()))?;
+        options.record(&mut payload);
         let digest = check.phone_digest().map(str::to_owned);
         if let Some(digest) = &digest {
             payload["phone_creation_digest"] = json!(digest);
         }
         let proof = digest.and_then(|digest| key.clone().map(|key| (key, digest)));
+        let cached_payload = payload.clone();
+        let cached_key = key.clone();
         // A PROJECT CAN BE MOVED BETWEEN WORKSPACES.
         //
         // This used to refuse a second assignment with `workspace_conflict`,
@@ -1279,34 +1290,34 @@ impl super::JournalWriter<'_> {
             |tx| {
                 if let Some((key, digest)) = proof {
                     crate::record_creation::check_phone_digest(tx, &key, &digest)?;
+                } else if let Some(key) = cached_key.as_deref() {
+                    crate::project_unplace::check_move_key(tx, key, &cached_payload)?;
                 }
                 Ok(())
             },
             move |tx| {
-                if tx
-                    .query_row(
-                        "SELECT 1 FROM project WHERE project_id=?1",
-                        [&req.project_id],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()?
-                    .is_none()
-                {
-                    return check.verify(Err(domain("not_found", &req.project_id)));
+                let placement = check.verify(ProjectPlacement::read(tx, &req.project_id))?;
+                let current = placement.workspace.as_deref();
+                let moving = current != Some(&req.workspace_id);
+                let mut links = if moving {
+                    project_crossing_links(tx, &req.project_id, &req.workspace_id)?
+                } else {
+                    Vec::new()
                 };
-                let current = tx
-                    .query_row(
-                        "SELECT workspace_id FROM project_workspace WHERE project_id=?1",
-                        [&req.project_id],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?;
-                check.review(tx, &req.project_id, current.as_deref(), Some((&req.workspace_id, req.workspace_name.as_deref())))?;
+                let mut carry = None;
+                if let Some(digest) = &options.plan_digest {
+                    carry = check.verify(moving.then(|| super::agent::plan_carry(tx, &req.project_id, &req.workspace_id)).transpose().map_err(Into::into))?;
+                    let preview = check.verify(MovePreview::read(tx, &req.project_id, &placement, &req.workspace_id, carry.as_ref(), links))?;
+                    preview.check_digest(digest)?;
+                    links = preview.links;
+                }
+                let ending = if options.ends_links() { links.as_slice() } else { &[] };
+                check.review(tx, &req.project_id, &placement, Some((&req.workspace_id, req.workspace_name.as_deref())), ending)?;
                 // Re-assigning to the same workspace stays a no-op and appends
                 // NOTHING to the journal. Recording it would grow the journal on
                 // repeated calls and make every rebuild replay work that changes
                 // no state.
-                if current.as_deref() == Some(req.workspace_id.as_str()) {
+                if !moving {
                     check.verify(self.admit_carry(tx, &[]).map_err(Into::into))?;
                     return Ok(Action {
                         changed: false,
@@ -1319,16 +1330,18 @@ impl super::JournalWriter<'_> {
                 // hirees' name claims into the target workspace. Every name is
                 // checked, and the confirmation too, before anything is written.
                 let carries = check.verify((|| {
-                    super::agent::supervisors::ensure_project_links_stay_in_workspace(
-                        tx,
-                        &req.project_id,
-                        &req.workspace_id,
-                    )?;
-                    let carries = vec![super::agent::plan_carry(
-                        tx,
-                        &req.project_id,
-                        &req.workspace_id,
-                    )?];
+                    if !links.is_empty() && !options.ends_links() {
+                        return Err(crossing_link_refusal(&links));
+                    }
+                    if !ending.is_empty() && self.principal == "direct" && !check.is_reviewed() {
+                        return Err(crate::project_unplace::stale(None));
+                    }
+                    let mut carry = match carry {
+                        Some(carry) => carry,
+                        None => super::agent::plan_carry(tx, &req.project_id, &req.workspace_id)?,
+                    };
+                    carry.end_links(tx, ending)?;
+                    let carries = vec![carry];
                     self.admit_assignment_carry(
                         tx,
                         &carries,
@@ -1357,7 +1370,7 @@ impl super::JournalWriter<'_> {
                 // exist -- leaving the old one would make the insert below fail
                 // outright rather than merely leaving the project listed under
                 // its former workspace.
-                if let Some(old) = current.as_deref() {
+                if let Some(old) = current {
                     tx.execute(
                         "DELETE FROM workspace_member WHERE workspace_id=?1 AND ref_kind='local' AND device_fingerprint='' AND project_id=?2",
                         [old, req.project_id.as_str()],
@@ -1370,10 +1383,16 @@ impl super::JournalWriter<'_> {
                 )?;
                 tx.execute("INSERT INTO workspace_member(workspace_id,ref_kind,device_fingerprint,project_id) VALUES(?1,'local','',?2)",[&req.workspace_id,&req.project_id])?;
                 self.apply_carry(tx, &carries, &actor, now)?;
+                let mut value = json!({"projectId":req.project_id,"workspaceId":req.workspace_id});
+                if !ending.is_empty() {
+                    value["endedLinks"] = json!(ending.iter().map(|link| json!({
+                        "agent_id": link.agent_id, "supervisor_agent_id": link.supervisor_agent_id,
+                    })).collect::<Vec<_>>());
+                }
                 Ok(Action {
                     changed: true,
                     seq: Some(seq),
-                    value: json!({"projectId":req.project_id,"workspaceId":req.workspace_id}),
+                    value,
                     payload,
                 })
             },
@@ -2105,9 +2124,7 @@ impl RegistryStore {
             "register" => probe!(RegisterRequest, register_at),
             "assign_workspace" => {
                 let request: crate::WorkspaceAssignmentRequest = decode(params)?;
-                if let Some(body) =
-                    self.shared_request_cache(request.journal_op(), request.request_key.as_deref())?
-                {
+                if let Some(body) = request.cached(self)? {
                     return Ok(AgentPrecheck::Cached(body));
                 }
                 writer.assign_workspace_request_at(request, now)?;

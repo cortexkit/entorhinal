@@ -71,6 +71,52 @@ pub(crate) struct Carry {
     source_workspace: Option<String>,
     workspace_id: String,
     moves: Vec<NamespaceMove>,
+    ends_links: bool,
+}
+
+impl Carry {
+    pub(crate) fn end_links(
+        &mut self,
+        conn: &Connection,
+        links: &[super::supervisors::CrossingLink],
+    ) -> Result<(), AgentMutationError> {
+        self.ends_links = !links.is_empty();
+        for link in links {
+            if let Some(planned) = self
+                .moves
+                .iter_mut()
+                .find(|m| m.row.agent_id == link.agent_id)
+            {
+                planned.row.supervisor_agent_id = None;
+            } else {
+                // A legacy claim may already be keyed on the destination. It still
+                // needs its new row recorded in the same entry as the project move.
+                let mut row = load_row(conn, &link.agent_id)?.ok_or_else(|| {
+                    AgentMutationError::new("storage_error", "reporting Fonso is missing")
+                })?;
+                row.supervisor_agent_id = None;
+                self.moves.push(NamespaceMove {
+                    row,
+                    claim: None,
+                    target: None,
+                });
+            }
+        }
+        self.moves
+            .sort_by(|a, b| a.row.agent_id.cmp(&b.row.agent_id));
+        Ok(())
+    }
+
+    pub(crate) fn taken_names(
+        &self,
+        conn: &Connection,
+        workspace_name: &str,
+    ) -> rusqlite::Result<Vec<TakenName>> {
+        name_conflicts(conn, &self.moves.iter().collect::<Vec<_>>(), usize::MAX)?
+            .into_iter()
+            .map(|conflict| conflict.taken_name(conn, workspace_name))
+            .collect()
+    }
 }
 
 fn keyed_on(claim: &AgentNameClaim, workspace: &str) -> bool {
@@ -152,6 +198,7 @@ pub(crate) fn plan_carry(
         source_workspace: placement_of(conn, project_id)?,
         workspace_id: workspace_id.into(),
         moves,
+        ends_links: false,
     })
 }
 
@@ -202,7 +249,44 @@ fn check_names(
     moves: &[&NamespaceMove],
     new_workspace_name: Option<&str>,
 ) -> Result<(), AgentMutationError> {
+    if let Some(conflict) = name_conflicts(conn, moves, 1)?.into_iter().next() {
+        let NameConflict {
+            agent_id,
+            holder,
+            target,
+            display_name,
+        } = &conflict;
+        let mut detail = json!({
+            "agent_id": agent_id,
+            "holder_agent_id": holder,
+            "workspace_id": target,
+        });
+        if let Some(new_workspace_name) = new_workspace_name {
+            detail["causes"] = json!([conflict.taken_name(conn, new_workspace_name)?.cause()]);
+        }
+        return Err(AgentMutationError::new(
+            "name_conflict",
+            format!("name '{display_name}' is claimed in workspace/{target}"),
+        )
+        .with_detail(detail));
+    }
+    Ok(())
+}
+
+struct NameConflict<'a> {
+    agent_id: &'a str,
+    holder: String,
+    target: &'a str,
+    display_name: &'a str,
+}
+
+fn name_conflicts<'a>(
+    conn: &Connection,
+    moves: &[&'a NamespaceMove],
+    limit: usize,
+) -> rusqlite::Result<Vec<NameConflict<'a>>> {
     let mut batch = BTreeMap::<(&str, i64, &str), &str>::new();
+    let mut conflicts = Vec::new();
     for planned in moves {
         let (Some(target), Some(claim)) = (planned.target.as_deref(), planned.claim.as_ref())
         else {
@@ -222,66 +306,96 @@ fn check_names(
             )
             .optional()?;
         if let Some(holder) = stored.or_else(|| batch.get(&key).map(|id| id.to_string())) {
-            let mut detail = json!({
-                "agent_id": agent_id,
-                "holder_agent_id": holder,
-                "workspace_id": target,
+            conflicts.push(NameConflict {
+                agent_id,
+                holder,
+                target,
+                display_name: &claim.display_name,
             });
-            if let Some(new_workspace_name) = new_workspace_name {
-                detail["causes"] =
-                    json!([name_taken_cause(conn, &holder, target, new_workspace_name)?]);
+            if conflicts.len() == limit {
+                break;
             }
-            return Err(AgentMutationError::new(
-                "name_conflict",
-                format!(
-                    "name '{}' is claimed in workspace/{target}",
-                    claim.display_name
-                ),
-            )
-            .with_detail(detail));
+        } else {
+            batch.insert(key, agent_id);
         }
-        batch.insert(key, agent_id);
     }
-    Ok(())
+    Ok(conflicts)
 }
 
-fn name_taken_cause(
-    conn: &Connection,
-    holder: &str,
-    target: &str,
-    new_workspace_name: &str,
-) -> rusqlite::Result<Cause> {
-    // Use the active claim's spelling and the names in this transaction. A
-    // batch can collide even before the destination workspace is created.
-    let (name, workspace, project) = conn.query_row(
-        "SELECT claim.display_name, workspace.name, project.name
+#[derive(serde::Serialize)]
+pub(crate) struct TakenName {
+    agent_id: String,
+    holder_id: String,
+    name: String,
+    workspace: String,
+    project: Option<String>,
+}
+
+impl NameConflict<'_> {
+    fn taken_name(
+        &self,
+        conn: &Connection,
+        new_workspace_name: &str,
+    ) -> rusqlite::Result<TakenName> {
+        // Use the active claim's spelling and the names in this transaction. A
+        // batch can collide even before the destination workspace is created.
+        let (name, workspace, project) = conn.query_row(
+            "SELECT claim.display_name, workspace.name, project.name
          FROM agent_name_claim claim
          JOIN agent holder ON holder.agent_id=claim.agent_id
          LEFT JOIN workspace ON workspace.workspace_id=?2
          LEFT JOIN project ON project.project_id=holder.project_id
          WHERE claim.agent_id=?1 AND claim.released_at_ms IS NULL",
-        [holder, target],
-        |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        },
-    )?;
-    let workspace = workspace.as_deref().unwrap_or(new_workspace_name);
-    let workspace = if workspace.is_empty() {
-        target
-    } else {
-        workspace
-    };
-    let mut cause = settings("name_taken_in_workspace")
-        .with_value("name", CauseValue::name(fit_name(&name)))
-        .with_value("workspace", CauseValue::name(fit_name(workspace)));
-    if let Some(project) = project.filter(|name| !name.trim().is_empty()) {
-        cause = cause.with_value("project", CauseValue::name(fit_name(&project)));
+            [self.holder.as_str(), self.target],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
+        )?;
+        let workspace = workspace.as_deref().unwrap_or(new_workspace_name);
+        let workspace = if workspace.is_empty() {
+            self.target
+        } else {
+            workspace
+        };
+        Ok(TakenName {
+            agent_id: self.agent_id.into(),
+            holder_id: self.holder.clone(),
+            name,
+            workspace: workspace.into(),
+            project,
+        })
     }
-    Ok(cause)
+}
+
+impl TakenName {
+    pub(crate) fn cause(&self) -> Cause {
+        let mut cause = settings("name_taken_in_workspace")
+            .with_value("name", CauseValue::name(fit_name(&self.name)))
+            .with_value("workspace", CauseValue::name(fit_name(&self.workspace)));
+        if let Some(project) = self
+            .project
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        {
+            cause = cause.with_value("project", CauseValue::name(fit_name(project)));
+        }
+        cause
+    }
+
+    pub(crate) fn preview_cause(&self) -> Value {
+        use crate::prompt_text::quote_untrusted as quote;
+        let mut cause = json!(self.cause());
+        cause["message"] = json!(format!(
+            "{} already has a Fonso called {}. Rename one of them first, then move the project.",
+            quote(&fit_name(&self.workspace)),
+            quote(&fit_name(&self.name)),
+        ));
+        cause
+    }
 }
 
 /// Write each change in `moves` (agent id order) and journal it as one
@@ -346,6 +460,11 @@ fn apply_moves(
 /// project id order, joined by `; `. Names that don't fit the prompt limit
 /// are counted in a trailing `and N more`.
 fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
+    if carries.iter().any(|carry| carry.ends_links) {
+        // The confirmation card uses names from the reviewed move instead of
+        // the carry summary's IDs, which can be too long for that card.
+        return Ok("move the project and end its reporting links".into());
+    }
     use crate::prompt_text::quote_debug as quote;
     let total: usize = carries.iter().map(|carry| carry.moves.len()).sum();
     for shown in (0..=total).rev() {
@@ -1592,6 +1711,116 @@ mod tests {
                     .collect()
             })
             .unwrap()
+    }
+
+    #[test]
+    fn project_move_ends_link_in_one_legacy_readable_shared_entry_and_rebuilds() {
+        let writer = fixture(true);
+        let reader = fixture(true);
+        placed(&writer, "pj-P", "Home");
+        placed(&writer, "pj-Q", "Away");
+        let cedar = create(&writer, "Cedar", "workspace_head", None, Some("Home"));
+        let juniper = create(&writer, "Juniper", "head", Some("pj-P"), None);
+        call(
+            &writer,
+            super::super::SET_SUPERVISOR_OP,
+            json!({
+                "agent_id":juniper,"supervisor_agent_id":cedar,"request_key":"juniper-reports-to-cedar",
+            }),
+        );
+        for f in [&writer, &reader] {
+            enable(f);
+        }
+
+        let remote = |position, kind: &str, bytes| crate::remote_apply::RemoteEntry {
+            position,
+            entry_id: format!("move-{position}"),
+            author: "01".repeat(16),
+            signer: "writer".into(),
+            key_id: "key".into(),
+            envelope_version: crate::remote_apply::ENVELOPE_VERSION,
+            kind: kind.into(),
+            entry: bytes,
+        };
+        let source_agents = writer.store.agent_snapshot().unwrap();
+        let agents = source_agents
+            .agents
+            .into_iter()
+            .map(|row| {
+                let claims = source_agents
+                    .claims
+                    .iter()
+                    .filter(|claim| claim.agent_id == row.agent_id)
+                    .cloned()
+                    .collect();
+                AgentChangeEntry::new("agent.import", row, claims)
+            })
+            .collect();
+        let snapshot = writer
+            .store
+            .read(|conn| {
+                let state = crate::shared_entry::SharedState::capture(conn)?;
+                Ok(crate::shared_entry::canonical_bytes(
+                    &state.snapshot(agents),
+                ))
+            })
+            .unwrap();
+        reader
+            .store
+            .apply_remote_entry(&remote(1, "snapshot", snapshot), None)
+            .unwrap();
+        assert_eq!(
+            reader.store.project_move_preview("pj-P", "Away").unwrap()["crossing_links_total"],
+            1
+        );
+
+        let before = generation(&writer);
+        let preview = writer.store.project_move_preview("pj-P", "Away").unwrap();
+        let args = json!({"projectId":"pj-P", "workspaceId":"Away", "requestKey":"move-and-end",
+            "crossingLinks":"end", "planDigest":preview["plan_digest"]});
+        let run = |args| {
+            writer
+                .store
+                .with_principal("reserved:prefrontal")
+                .assign_workspace_request_at(serde_json::from_value(args).unwrap(), 900)
+        };
+        let response = run(args.clone()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response).unwrap()["result"]["endedLinks"],
+            json!([{"agent_id":juniper,"supervisor_agent_id":cedar}])
+        );
+        assert_eq!(run(args).unwrap(), response);
+
+        let shared = shared_since(&writer, before);
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].0, before + 1);
+        // 0.1.191 already accepted table changes alongside agent.set_namespace
+        // entries and installed each entry's complete agent row.
+        let entry: ProjectEntry = serde_json::from_slice(&shared[0].1).unwrap();
+        assert!(entry.tables.contains_key("project_workspace"));
+        assert_eq!(entry.agents.len(), 1);
+        assert_eq!(entry.agents[0].op, SET_NAMESPACE_OP);
+        assert_eq!(entry.agents[0].row.supervisor_agent_id, None);
+        reader
+            .store
+            .apply_remote_entry(&remote(2, "change", shared[0].1.clone()), None)
+            .unwrap();
+        for f in [&writer, &reader] {
+            let settled = || {
+                assert_eq!(active_claim_of(f, &juniper), workspace("Away"));
+                let preview = f.store.project_move_preview("pj-P", "Home").unwrap();
+                assert_eq!(preview["from"]["id"], "Away");
+                assert_eq!(
+                    f.store
+                        .read(|conn| Ok(load_row(conn, &juniper)?.unwrap().supervisor_agent_id))
+                        .unwrap(),
+                    None
+                );
+            };
+            settled();
+            clean_rebuild(f);
+            settled();
+        }
     }
 
     #[test]

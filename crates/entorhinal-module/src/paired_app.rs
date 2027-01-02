@@ -163,6 +163,29 @@ impl crate::ProjectsHandler {
 }
 
 impl RouteAdmission {
+    pub(super) fn admit_move_preview(&self) -> Result<(), HandlerError> {
+        use super::record_creation::ASSIGN;
+        super::refuse_flow_write(ASSIGN, self.flow_id.as_deref())?;
+        if self.paired_app_device().is_some() {
+            return Ok(());
+        }
+        if self
+            .paired_peer()
+            .is_some_and(|peer| peer.peer_class == FederatedPeerClass::Phone)
+        {
+            return if self.claim_scope().is_none() {
+                Ok(())
+            } else {
+                Err(HandlerError::new(
+                    "caller_forbidden",
+                    "project settings are not available on a claimed phone route",
+                ))
+            };
+        }
+        super::authorize_write(ASSIGN, self.principal.as_ref())?;
+        self.admit_unpaired_assignment(ASSIGN)
+    }
+
     pub(super) fn admit_unpaired_assignment(&self, method: &str) -> Result<(), HandlerError> {
         // The local Prefrontal relay is allowed to assign workspaces. A
         // federated module cannot use that allowance to bypass confirmation.

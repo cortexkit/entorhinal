@@ -509,6 +509,7 @@ prints “nothing to seed” and does not prompt.
 | `project.unmanaged_root {project_id}` | query | Read `{project_id, root, unmanaged: true}` for a local unmanaged identity, or `{project_id, unmanaged: false}` when absent. Open read under `bind-no-project/v1`. |
 | `project.computers {}` | query | List current fleet computers with folders by project and workspace, without paths or approvals. `thisComputer` is the serving daemon's 32-hex machine ID (the same as `node.self.box_id`) and is omitted when unknown. Project computers include sorted `rootKeys` and `unkeyed`; a missing display name is omitted. Available to any local principal and to paired apps and phones. |
 | `project.computers_watch {}` | watch | Same audience as `project.computers`. Opens with `{kind: "resync", cursor: {incarnation, seq}}`, then sends the same cursor-only notice when the reply may have changed, including from local or remote folder presence, membership and display names, or sharing state. Notices can coalesce; re-read `project.computers` after each one. The cursor is scoped to the open stream; reconnect with `{}`. Uses the shared per-route and global watch limits. |
+| `project.move_preview {project_id, workspace_id}` | query | Read the project and destination, its current workspace if any, the Fonsos that come with it, which reporting links end, and what would stop the move. Same callers as `assign_workspace`, including paired desktops and phones. No confirmation or write, and no wait for other computers. The operation's presence in the manifest means `assign_workspace` accepts `crossingLinks` and `planDigest`. |
 | `project.remove_preview {project_id, owners?}` | query | Preview registration removal: project, workspace if placed, sharing scope, folder counts by computer, effects, and `plan_digest`. With `owners`, also returns `affected: [{scope, module, computers: [{id, name}], selected_groups}]` and the exact `operator_summary` for the calling device. The digest covers the owner reviews, affected computers and prompt. Open read; does not wait for the writer. |
 | `workspace.remove_preview {workspace_id}` | query | Preview workspace removal: workspace, sharing scope, computers with a workspace folder, affected projects (first 200 by name then ID), `projects_total`, effects, and `plan_digest` covering all projects. Open read; does not wait for the writer. |
 | `project.remove {project_id, plan_digest, request_key, owners?}` | mutate | Confirm the previewed removal and return `{project_id, workspace_id?, generation, removal_id?}`. With `owners`, one confirmation covers removing the registration and recording exactly the reviewed groups for their modules to delete. The registry does not delete folders or files. Unclaimed Direct, paired Desktop, or paired phone only. |
@@ -539,7 +540,7 @@ prints “nothing to seed” and does not prompt.
 | `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. An unclaimed paired phone can create a project without folders, after confirmation on that phone. |
 | `create_workspace {name, requestKey}` | mutate | Create an empty, named workspace and return its generated `workspaceId` and stored `name`. Local Direct, paired desktop, or paired phone, with one confirmation on the asking device. Replay the same request key to get the same reply without a second prompt. |
 | `project.register_many` | mutate | Create up to 200 workspaces and register up to 200 projects after one prompt, with an outcome for each. Same admission as `register`; trusted local Alfonso Desktop can skip the prompt. |
-| `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. Paired phones can move a project to an existing workspace after confirmation on the phone. A move refuses `name_conflict` with `detail: {agent_id, holder_agent_id, workspace_id, causes}` when a Fonso name is taken. It refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…], causes}` if a live head's outgoing link would cross workspaces. The `settings` causes give the taken name, destination workspace and holder's project (if named), or the first two Fonsos and their supervisors in link order, with each supervisor's workspace (if present) and a count of any further links. If either conflict arises during confirmation, `operator_approval_stale` carries only `detail.causes`. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
+| `assign_workspace` | mutate | Move a registered project, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims, clearing an existing placement, or ending a reporting link. The local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. Paired phones confirm moves into existing workspaces on the phone. For an existing destination, `crossingLinks: "end"` with the preview's `planDigest` ends the links in the same write as the move. See **Previewing a project move** below. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without Verify it's you. Paired desktop confirms both set and clear. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
 | `approve_workspace_root_confirmed` | mutate | Approve the current root with required `{workspaceId, expected_file_id}` and optional `expected_root` when the `enumerate` `fileId` and any supplied path match. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission is the same as for `approve_workspace_root`, but confirmation cannot be skipped. |
@@ -564,6 +565,43 @@ prints “nothing to seed” and does not prompt.
 | `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one transaction on the target, with one prompt for `ck` or a paired device. Trusted local Alfonso Desktop can skip the prompt. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
+
+#### Previewing a project move
+
+`project.move_preview` returns `project`, `to`, and, for a placed project,
+`from`, each with `id` and `name`. `fonsos` lists up to 20 living Fonsos that
+come along, heads first and then by name, also with `id` and `name`.
+`crossing_links` lists up to 20 links in Fonso ID order as
+`{fonso, supervisor, workspace?}`. These fields are display names; `workspace`
+is absent if no workspace name is available. The `fonsos_total` and
+`crossing_links_total` counts include entries beyond those limits.
+`blocked_by` lists up to 10 taken names, as `name_taken_in_workspace` causes
+with an English `message` for display if the app does not know the code.
+Links that can be ended are not blockers. Empty `blocked_by` means the move
+has no name collisions. If the project is already there, `from` equals `to`
+and both `crossing_links` and `blocked_by` are empty.
+
+The 64-hex `plan_digest` is a versioned SHA-256 digest that covers the complete
+plan, including names and rows beyond the display limits. Pass it as `planDigest`
+on `assign_workspace`, alongside the existing camelCase parameters. To end
+crossing links, include `crossingLinks: "end"`; it requires `planDigest`, and
+neither applies to `workspaceId: null`. A successful move adds
+`endedLinks: [{agent_id, supervisor_agent_id}]` only if a link ended. Each of
+those Fonsos now reports to you. Repeat a completed move with the same
+`requestKey` and arguments for the same reply, without checking the digest
+again or showing a second question. Changing the arguments of a keyed,
+previewed move refuses `request_key_conflict`.
+
+Without `crossingLinks`, a move with crossing links still refuses
+`invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace",
+links, causes}`. `links` contains the IDs of all affected Fonsos; the causes
+name the first two links and give a count of the rest. A taken name refuses
+`name_conflict` with `detail: {agent_id, holder_agent_id, workspace_id, causes}`.
+A digest that no longer matches, either before the question or at the write,
+refuses `operator_approval_stale` with the current causes, if any. In that case
+read a fresh preview rather than retrying the same plan. Both operations use
+`not_found` for an unknown project and `unknown_workspace` for a missing
+existing destination.
 
 Folder jobs retry `hub_not_ready`, `hub_unavailable`, `identity_log_contended`,
 and `hub_write_unsettled` for finished clones, using the same registration request
