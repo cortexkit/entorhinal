@@ -544,7 +544,7 @@
     {
       "code": "trust_publisher_for_install",
       "as": "button",
-      "about": "Trusts the outside publisher only for the install on this card.",
+      "about": "A button. Installs what the card names, and trusts its outside publisher for this installation only.",
       "values": []
     }
   ]

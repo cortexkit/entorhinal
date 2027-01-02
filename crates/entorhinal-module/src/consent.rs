@@ -151,7 +151,7 @@ pub(super) fn render_filing(
     };
     let approve = if context.policy == CardPolicy::PublisherCheck {
         CardText::literal(
-            "Trust this publisher for this install",
+            "Install and trust this publisher once",
             "trust_publisher_for_install",
         )
     } else {

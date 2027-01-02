@@ -1083,7 +1083,7 @@ async fn agent_requests_catalog_no_question_still_checks_untrusted_publishers() 
     assert_eq!(card["require_presence"], true);
     assert_eq!(
         card["options"][0]["label"],
-        "Trust this publisher for this install"
+        "Install and trust this publisher once"
     );
     assert_eq!(card["options"].as_array().unwrap().len(), 2);
     assert!(f.store().publisher_grants().unwrap().is_empty());

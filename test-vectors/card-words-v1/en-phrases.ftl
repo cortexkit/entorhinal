@@ -33,4 +33,4 @@ install_packages_title = { $caller }: install { $target }
 project_kind = Kind of project
 register_project_prompt = { $caller } wants to add the project "{ $target }".
 register_project_title = { $caller }: add project { $target }
-trust_publisher_for_install = Trust this publisher for this install
+trust_publisher_for_install = Install and trust this publisher once

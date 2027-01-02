@@ -22,6 +22,6 @@
     {"code":"project_kind","as":"label","about":"Labels what kind of work a new project is for, such as Software. Its Fonsos remember things in the way that fits this kind.","values":[]},
     {"code":"register_project_prompt","as":"sentence","about":"A Fonso asks to add the named project, so that Fonsos can work in it.","values":[{"name":"caller","type":"name"},{"name":"target","type":"name"}]},
     {"code":"register_project_title","as":"title","about":"Shows the Fonso and the project that it wants to add.","values":[{"name":"caller","type":"name"},{"name":"target","type":"name"}]},
-    {"code":"trust_publisher_for_install","as":"button","about":"Trusts the outside publisher only for the install on this card.","values":[]}
+    {"code":"trust_publisher_for_install","as":"button","about":"A button. Installs what the card names, and trusts its outside publisher for this installation only.","values":[]}
   ]
 }

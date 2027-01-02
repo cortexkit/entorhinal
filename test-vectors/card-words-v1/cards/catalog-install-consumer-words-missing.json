@@ -41,7 +41,7 @@
       {
         "effect": "grant",
         "id": "approve_once",
-        "label": "Trust this publisher for this install"
+        "label": "Install and trust this publisher once"
       },
       {
         "effect": "decline",
