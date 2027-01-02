@@ -181,15 +181,15 @@ fn oldway_refusal_leaves_historical_stores_untouched() {
         assert!(sidecars.iter().all(|path| !path.exists()));
         let message = assert_probe_refuses(&fixture);
         for point in [
-            "shares through engram",
-            "neither its shared data nor its local-only data",
-            "Move the store folder aside and keep it; do not delete it",
-            "With a new, empty registry",
-            "this account's registry already lives on the hub",
-            "this computer will join it on its own",
-            "`ck projects log enable` to join at once",
-            "import agents first and run `ck projects log enable`",
-            "`ck projects log enable --without-agents`, then confirm the prompt",
+            "kept in sync through engram",
+            "brings over nothing from it, not even what was only on this computer",
+            "Move the database folder aside and keep it; do not delete it",
+            "With a new, empty database",
+            "if your other computers are already in sync",
+            "this computer will get in sync with them on its own",
+            "`ck projects log enable` to do it at once",
+            "import your Fonsos first and run `ck projects log enable`",
+            "`ck projects log enable --without-agents`, then answer Verify it's you",
         ] {
             assert!(message.contains(point), "missing {point:?} in {message:?}");
         }

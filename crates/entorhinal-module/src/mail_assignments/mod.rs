@@ -193,7 +193,7 @@ fn changed() -> HandlerError {
 fn hub_not_ready() -> HandlerError {
     HandlerError::new(
         "hub_not_ready",
-        "Current shared mail access could not be verified",
+        "This computer couldn't check which mail this Fonso may read right now.",
     )
 }
 

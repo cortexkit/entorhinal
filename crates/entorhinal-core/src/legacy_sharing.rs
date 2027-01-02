@@ -132,13 +132,13 @@ pub(crate) fn refuse(legacy: bool) -> Result<(), RegistryError> {
     }
     Err(RegistryError::Domain {
         code: "legacy_sharing_unsupported".into(),
-        message: "This registry store shares through engram. This build carries over neither its \
-                  shared data nor its local-only data. Move the store folder aside and keep it; \
-                  do not delete it. With a new, empty registry, if this account's registry \
-                  already lives on the hub, this computer will join it on its own, or you can run \
-                  `ck projects log enable` to join at once. Otherwise, to start a new shared \
-                  registry, import agents first and run `ck projects log enable`, or run \
-                  `ck projects log enable --without-agents`, then confirm the prompt."
+        message: "This database was kept in sync through engram. This version brings over nothing \
+                  from it, not even what was only on this computer. Move the database folder \
+                  aside and keep it; do not delete it. With a new, empty database, if your other \
+                  computers are already in sync, this computer will get in sync with them on its \
+                  own, or you can run `ck projects log enable` to do it at once. Otherwise, \
+                  import your Fonsos first and run `ck projects log enable`, or run \
+                  `ck projects log enable --without-agents`, then answer Verify it's you."
             .into(),
         detail: None,
     })

@@ -6,7 +6,7 @@ use crate::{hub_transport::BARRIER_DEGRADE_AFTER, HealthGauges};
 
 pub(super) const NOT_CHOSEN: &str = "hub_not_chosen";
 pub(super) const NOT_CHOSEN_SUMMARY: &str =
-    "No main computer is chosen for your shared list, so shared changes can't be saved.";
+    "No main computer is chosen, so your computers can't stay in sync.";
 
 impl HealthGauges {
     pub(super) fn observe_hub_setup(&self, state: u8) {

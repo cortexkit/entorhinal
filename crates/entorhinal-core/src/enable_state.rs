@@ -222,7 +222,7 @@ impl RegistryStore {
             } else if head > 0 && counts != (0, 0, 0) {
                 Err(domain("join_requires_empty_registry", format!("projects={}, workspaces={}, agents={}", counts.0, counts.1, counts.2)))
             } else if head > 0 && !registry_is_empty(conn)? {
-                Err(domain("join_requires_empty_registry", "This computer has installed packages. Joining without a review could remove them."))
+                Err(domain("join_requires_empty_registry", "This computer has installed packages. Syncing without a review could remove them."))
             } else { Ok(()) })
         })?
     }

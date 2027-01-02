@@ -30,25 +30,66 @@ fn summary(report: &Value, request: &Apply) -> Result<String, HandlerError> {
             .filter(|item| item["category"] == category && planned(item, request) == chosen)
             .count()
     };
-    let kept = count("own_change", true);
-    let left = count("own_change", false) + count("other_computer_change", false);
-    let mut parts = vec![format!(
-        "Join this computer's shared list with your main computer's again? Changes kept from this computer: {kept}. Changes left out: {left}."
-    )];
-    let repeated = count("own_destructive", true);
+    Ok(question(
+        count("own_change", true),
+        count("own_change", false) + count("other_computer_change", false),
+        count("own_destructive", true),
+        count("own_destructive", false),
+    ))
+}
+
+/// The Verify it's you question, which may have at most 200 characters. Counts
+/// of zero are left out.
+fn question(kept: usize, left: usize, repeated: usize, untouched: usize) -> String {
+    let changes = |count| match count {
+        1 => "1 change".to_owned(),
+        _ => format!("{count} changes"),
+    };
+    let mut parts = vec!["Sync this computer with your main computer again?".to_owned()];
+    if kept > 0 {
+        parts.push(format!("Kept from this computer: {}.", changes(kept)));
+    }
+    match (kept, left) {
+        (_, 0) => {}
+        // Only the first count names what is counted.
+        (0, _) => parts.push(format!("Left out: {}.", changes(left))),
+        _ => parts.push(format!("Left out: {left}.")),
+    }
     if repeated > 0 {
-        parts.push(format!(
-            "Removals made again on all your computers: {repeated}."
-        ));
+        parts.push(format!("Removed on all computers: {repeated}."));
     }
-    let untouched = count("own_destructive", false);
     if untouched > 0 {
-        parts.push(format!(
-            "Removals made here that aren't repeated: {untouched}."
-        ));
+        parts.push(format!("Not removed again: {untouched}."));
     }
-    parts.push("A copy of this computer's list is kept.".into());
-    Ok(parts.join(" "))
+    parts.push("A copy of what it has now is kept.".into());
+    parts.join(" ")
+}
+
+#[test]
+fn hub_reconcile_question_leaves_out_zero_counts_and_stays_short() {
+    for ((kept, left, repeated, untouched), expected) in [
+        (
+            (2, 1, 0, 0),
+            "Sync this computer with your main computer again? Kept from this computer: 2 changes. Left out: 1. A copy of what it has now is kept.",
+        ),
+        (
+            (1, 0, 1, 0),
+            "Sync this computer with your main computer again? Kept from this computer: 1 change. Removed on all computers: 1. A copy of what it has now is kept.",
+        ),
+        (
+            (0, 1, 0, 3),
+            "Sync this computer with your main computer again? Left out: 1 change. Not removed again: 3. A copy of what it has now is kept.",
+        ),
+        (
+            (0, 0, 0, 0),
+            "Sync this computer with your main computer again? A copy of what it has now is kept.",
+        ),
+    ] {
+        assert_eq!(question(kept, left, repeated, untouched), expected);
+    }
+    let longest = question(99_999, 99_999, 99_999, 99_999);
+    let limit = entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT;
+    assert!(longest.chars().count() <= limit, "{longest}");
 }
 
 fn recovery_plan(

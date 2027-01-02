@@ -38,10 +38,10 @@ pub(super) async fn refusal(
     HandlerError {
         code: "target_not_joined".into(),
         message: if local {
-            "This computer hasn't joined your shared list yet. Join it first.".into()
+            "This computer isn't in sync with your main computer yet. Sync it first.".into()
         } else {
             format!(
-                "{computer} hasn't joined your shared list yet. Join it from that computer first."
+                "{computer} isn't in sync with your main computer yet. Sync it from that computer first."
             )
         },
         detail: machine_id.map(|id| json!({"machine_id": id, "name": name})),

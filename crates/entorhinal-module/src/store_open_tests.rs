@@ -105,14 +105,14 @@ async fn damaged_store_detected_during_a_live_query_stops_store_requests() {
 
 fn assert_message(text: &str) {
     for point in [
-        "shares through engram",
-        "carries over neither its shared data nor its local-only data",
-        "Move the store folder aside and keep it; do not delete it",
-        "With a new, empty registry",
-        "if this account's registry already lives on the hub, this computer will join it on its own",
-        "`ck projects log enable` to join at once",
-        "import agents first and run `ck projects log enable`",
-        "`ck projects log enable --without-agents`, then confirm the prompt",
+        "kept in sync through engram",
+        "brings over nothing from it, not even what was only on this computer",
+        "Move the database folder aside and keep it; do not delete it",
+        "With a new, empty database",
+        "if your other computers are already in sync, this computer will get in sync with them on its own",
+        "`ck projects log enable` to do it at once",
+        "import your Fonsos first and run `ck projects log enable`",
+        "`ck projects log enable --without-agents`, then answer Verify it's you",
     ] {
         assert!(text.contains(point), "missing {point:?} in {text:?}");
     }

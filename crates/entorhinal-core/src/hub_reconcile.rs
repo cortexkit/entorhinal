@@ -675,7 +675,7 @@ impl RegistryStore {
         self.read(|conn| {
             let Some(incident) = incident(conn)? else { return Ok(None); };
             if !crate::hub_store::log_wire_complete(conn)? {
-                return Ok(Some(Err(domain("hub_log_history_incomplete", "This computer does not have the full applied hub history"))));
+                return Ok(Some(Err(domain("hub_log_history_incomplete", "This computer doesn't have everything that your computers synced."))));
             }
             let entries = retained_entries(conn)?;
             let anchors = crate::hub_store::membership_anchors(conn)?;
@@ -697,7 +697,7 @@ impl RegistryStore {
                 LEFT JOIN workspace_root_approval a USING(workspace_id) WHERE w.root IS NOT NULL ORDER BY w.workspace_id")?;
             let applied: u64 = conn.query_row("SELECT last_applied_position-hub_log_base FROM identity_log_state WHERE id=1", [], |r| unsigned(r, 0))?;
             if u64::try_from(entries.len()).ok() != Some(applied) {
-                return Ok(Some(Err(domain("hub_log_history_incomplete", "This computer is missing applied hub log entries"))));
+                return Ok(Some(Err(domain("hub_log_history_incomplete", "Some of what your computers synced is missing on this computer."))));
             }
             let member_names = member_names(conn)?;
             Ok(Some(Ok(LocalHistory { incident, entries, anchors, pending, session_agents, roots, workspace_roots, member_names })))

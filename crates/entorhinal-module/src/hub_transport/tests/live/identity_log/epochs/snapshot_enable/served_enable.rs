@@ -54,7 +54,7 @@ impl OperatorConfirmer for Prompt {
         assert_eq!(route, ROUTE);
         assert_eq!(
             summary,
-            "Start the shared list of Fonsos and projects on this computer?"
+            "Start syncing this computer's Fonsos and projects with your other computers?"
         );
         self.requests.record("consent");
         self.entered.notify_one();

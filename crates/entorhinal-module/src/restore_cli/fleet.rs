@@ -211,7 +211,7 @@ fn named(peers: &[(String, Option<String>)]) -> impl Iterator<Item = &str> {
 fn connect_sentence(peers: &[(String, Option<String>)]) -> String {
     let names: Vec<_> = named(peers).collect();
     match names.as_slice() {
-        [] => "First connect this computer with one that shared with the lost computer. Then start the restore again.".into(),
+        [] => "First connect this computer with one that was in sync with the lost computer. Then start the restore again.".into(),
         [name] => format!("First connect this computer with ‹{name}›. Then start the restore again."),
         _ => {
             let mut list = names.iter().take(3).map(|name| format!("‹{name}›")).collect::<Vec<_>>().join(", ");
@@ -300,6 +300,6 @@ mod tests {
             .map(|name| (name.into(), Some(name.into())))
             .collect::<Vec<_>>();
         assert_eq!(connect_sentence(&names), "First connect this computer with one of these: ‹A›, ‹B›, ‹C› and 2 more. Then start the restore again.");
-        assert_eq!(connect_sentence(&[("unknown".into(), None)]), "First connect this computer with one that shared with the lost computer. Then start the restore again.");
+        assert_eq!(connect_sentence(&[("unknown".into(), None)]), "First connect this computer with one that was in sync with the lost computer. Then start the restore again.");
     }
 }

@@ -1456,7 +1456,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 Ok(false) if op == entorhinal_core::mail_assignments::SHARED_OP => {
                     return Err(HandlerError {
                         code: "too_old".into(),
-                        message: "A joined computer does not support mail assignments".into(),
+                        message: "One of your computers can't handle mail assignments yet. Update it first.".into(),
                         detail: Some(serde_json::json!({"computer_id": box_id})),
                     });
                 }
@@ -2049,10 +2049,10 @@ struct Snapshot {
 fn tail_stop_message(cause: Option<&str>) -> &'static str {
     match cause {
         Some("lists_parted" | "bucket_reset" | "log_gap") => {
-            "This computer's shared list and the main computer's list went different ways; join again to bring them together."
+            "This computer and your main computer are out of sync. Sync this computer again to bring them together."
         }
         Some("signature_invalid" | "record_unreadable") => {
-            "This computer couldn't read or verify an entry in the shared list. A newer version may be needed."
+            "This computer couldn't read or verify a change from your other computers. A newer version may be needed."
         }
         _ => "hub identity-log tail stopped and needs a module restart to resume syncing shared records",
     }

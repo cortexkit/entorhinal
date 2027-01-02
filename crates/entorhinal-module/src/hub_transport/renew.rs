@@ -77,7 +77,7 @@ impl RenewClient for Hub {
                             code,
                             detail,
                             message: message.unwrap_or_else(|| {
-                                "The message bus refused to renew the shared list.".into()
+                                "The message bus refused to get this computer ready to sync again.".into()
                             }),
                         }
                     }
@@ -111,7 +111,7 @@ fn decode(reply: &[u8]) -> Result<Renewed, HandlerError> {
             warn_refusal(METHOD, code);
             return Err(HandlerError {
                 code: code.into(),
-                message: "The message bus refused to renew the shared list.".into(),
+                message: "The message bus refused to get this computer ready to sync again.".into(),
                 detail: error.get("detail").cloned(),
             });
         }
@@ -128,7 +128,7 @@ fn decode(reply: &[u8]) -> Result<Renewed, HandlerError> {
 fn unavailable() -> HandlerError {
     HandlerError::new(
         "hub_unavailable",
-        "The message bus could not confirm the shared list's setup.",
+        "The message bus couldn't confirm that this computer is ready to sync again.",
     )
 }
 

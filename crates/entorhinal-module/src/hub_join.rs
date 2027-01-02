@@ -253,18 +253,18 @@ fn cancel_summary(report: &Value) -> String {
             (0, [a, b, c]) => format!("{a}, {b} and {c}"),
             (_, names) => format!("{}, …and {remaining} more", names.join(", ")),
         };
-        let summary = format!("Cancel joining the fleet with {list}{AFTER}");
+        let summary = format!("Don't sync with {list} after all{AFTER}");
         if summary.chars().count() <= OPERATOR_SUMMARY_LIMIT {
             return summary;
         }
     }
-    format!("Cancel joining the other fleet{AFTER}")
+    format!("Don't sync with the other computers after all{AFTER}")
 }
 
 #[test]
 fn prompt_text_join_cancel_escapes_computer_name() {
     entorhinal_core::prompt_text::fixtures::assert_prompt(
-        "Cancel joining the fleet with Sample Name? Nothing on this computer has changed yet.",
+        "Don't sync with Sample Name after all? Nothing on this computer has changed yet.",
         |name| cancel_summary(&json!({"fleet_computers":[name]})),
     );
 }
@@ -278,7 +278,7 @@ fn hub_join_cancel_summary_shortens_long_computer_list() {
     assert!(summary.chars().count() <= OPERATOR_SUMMARY_LIMIT);
     assert_eq!(
         summary,
-        format!("Cancel joining the fleet with {first}, {second}, …and 2 more? Nothing on this computer has changed yet.")
+        format!("Don't sync with {first}, {second}, …and 2 more after all? Nothing on this computer has changed yet.")
     );
 }
 

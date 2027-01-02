@@ -549,7 +549,7 @@ impl Switch {
             resolution?;
             return Err(HandlerError::new(
                 incident.cause.as_str(),
-                "The installed hub history is fenced",
+                "This computer and your main computer are out of sync. Sync this computer again first.",
             ));
         }
         self.start_after_fence(runtime, base, deadline).await

@@ -177,7 +177,10 @@ async fn pending(
         .residence()
         .filter(|residence| residence.ready())
         .ok_or_else(|| {
-            HandlerError::new("hub_not_ready", "Waiting for the fleet's Fonso locations.")
+            HandlerError::new(
+                "hub_not_ready",
+                "Waiting to hear from your main computer where your Fonsos live.",
+            )
         })?;
     for agent in agents {
         if replaced_agents.is_none() && residence.unmet_writer(&agent).is_some() {

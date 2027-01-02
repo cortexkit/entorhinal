@@ -84,7 +84,7 @@ fn adoption_summary(sharing: bool, projects: i64, fonsos: i64) -> String {
                 "come"
             };
             summary.push_str(&format!(
-                "{} {verb} back from your shared list. ",
+                "{} {verb} back from your other computers. ",
                 subjects.join(" and ")
             ));
         }
@@ -106,7 +106,7 @@ fn shared_list_not_reached() -> HandlerError {
     let code = "shared_list_not_reached";
     HandlerError {
         code: code.into(),
-        message: "This database shared its projects and Fonsos with other computers, and none of them can be reached. Nothing was changed. Connect this computer with one of them first, or bring your backup back.".into(),
+        message: "This database was in sync with other computers, and none of them can be reached. Nothing was changed. Connect this computer with one of them first, or bring your backup back.".into(),
         detail: Some(json!({"causes": [Cause::new(code, Group::WAIT).with_module(MODULE_ID)]})),
     }
 }

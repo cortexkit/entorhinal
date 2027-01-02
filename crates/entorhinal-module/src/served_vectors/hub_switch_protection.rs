@@ -221,7 +221,7 @@ async fn hub_move_member_admission_served_vectors() {
     );
     assert_eq!(
         refused["message"],
-        "‹Sandbank› hasn't joined your shared list yet. Join it from that computer first."
+        "‹Sandbank› isn't in sync with your main computer yet. Sync it from that computer first."
     );
     let unknown = "ff".repeat(16);
     let refused = hub
@@ -235,7 +235,7 @@ async fn hub_move_member_admission_served_vectors() {
     assert_eq!(refused["detail"], json!({"machine_id":unknown,"name":null}));
     assert_eq!(
         refused["message"],
-        "That computer hasn't joined your shared list yet. Join it from that computer first."
+        "That computer isn't in sync with your main computer yet. Sync it from that computer first."
     );
     let refused = hub
         .call(
@@ -248,7 +248,7 @@ async fn hub_move_member_admission_served_vectors() {
     assert_eq!(refused["detail"], Value::Null);
     assert_eq!(
         refused["message"],
-        "That computer hasn't joined your shared list yet. Join it from that computer first."
+        "That computer isn't in sync with your main computer yet. Sync it from that computer first."
     );
     hub.call(
         CALLOSUM,
@@ -277,7 +277,7 @@ async fn hub_move_member_admission_served_vectors() {
     assert_eq!(refused["detail"], json!({"machine_id":OWN,"name":null}));
     assert_eq!(
         refused["message"],
-        "This computer hasn't joined your shared list yet. Join it first."
+        "This computer isn't in sync with your main computer yet. Sync it first."
     );
     assert_eq!(
         hub.call(CALLOSUM, STATUS, json!({}), None).await["moves_held"],

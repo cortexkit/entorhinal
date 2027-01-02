@@ -82,7 +82,7 @@ fn joined_refusal(code: &str, values: Option<Value>) -> Box<Answer> {
     let sentence = match code {
         ORIGIN_REFUSAL => "Some Fonsos were not made on this computer.",
         codes::PLAN_CHANGED => "What would be lost has changed since the restore was confirmed.",
-        "hub_not_ready" => "The fleet is not ready to restore these Fonsos.",
+        "hub_not_ready" => "Your other computers are not ready to restore these Fonsos.",
         codes::RUN_UNKNOWN => "The service could not confirm this restore step.",
         "computer_replaced" => "This computer has been replaced and cannot take over Fonsos.",
         _ => "The running module refused the restore.",
@@ -371,10 +371,10 @@ fn restore_error(error: OfflineRestoreError) -> Box<Answer> {
         OfflineRestoreError::Store(_) | OfflineRestoreError::ReplayMismatch => {
             // The run keeps what a part writes here. The answer itself has no
             // place for a cause that only a developer can use.
-            eprintln!("The saved list could not be brought back: {reason}");
+            eprintln!("The saved Fonsos and projects could not be brought back: {reason}");
             refused(
                 "backup_not_restorable",
-                "Fonsos and Projects could not bring the saved list of Fonsos and projects back. Nothing was changed.",
+                "Fonsos and Projects could not bring the saved Fonsos and projects back. Nothing was changed.",
             )
         }
         OfflineRestoreError::Io(error) if error.kind() == io::ErrorKind::StorageFull => refused(

@@ -35,7 +35,7 @@ pub(super) fn require_no_incident(
         crate::hub_move::restore_reconcile_fence(health, store.installed_hub_id()?, &incident);
         return Err(HandlerError::new(
             incident.cause.as_str(),
-            "The installed hub history is fenced",
+            "This computer and your main computer are out of sync. Sync this computer again first.",
         ));
     }
     Ok(())
@@ -180,7 +180,7 @@ impl EpochVault for ReadOnlyVault {
 fn mismatch() -> HandlerError {
     HandlerError::new(
         "hub_migration_mismatch",
-        "Connected hub history does not match the installed fleet",
+        "Your main computer isn't the one this computer was in sync with.",
     )
 }
 
@@ -191,7 +191,7 @@ fn stale() -> HandlerError {
 fn incomplete() -> HandlerError {
     HandlerError::new(
         "hub_log_history_incomplete",
-        "This computer does not have the full applied hub history",
+        "This computer doesn't have everything that your computers synced.",
     )
 }
 

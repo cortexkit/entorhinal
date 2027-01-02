@@ -14,8 +14,10 @@ pub(super) const BUS_UPDATE: &str = "restore_hub_bus_update";
 pub(super) const VAULT_UPDATE: &str = "restore_hub_vault_update";
 pub(super) const RENEWING: &str = "restore_hub_renewing";
 const VAULT_CAPACITY: &str = "fleet_epoch_capacity";
-const BUS_UPDATE_SUMMARY: &str = "Update CortexKit to set up sharing after this restore.";
-const VAULT_UPDATE_SUMMARY: &str = "Update Credential Vault to set up sharing after this restore.";
+const BUS_UPDATE_SUMMARY: &str =
+    "Update CortexKit so that this computer can sync again after the restore.";
+const VAULT_UPDATE_SUMMARY: &str =
+    "Update Credential Vault so that this computer can sync again after the restore.";
 
 #[derive(Clone, Copy)]
 pub(super) enum Reason {
@@ -221,7 +223,7 @@ impl Attempt {
             let fleet = undo.fleet.as_deref().ok_or_else(|| {
                 HandlerError::new(
                     "hub_not_ready",
-                    "Fonsos and Projects cannot identify the shared list to restore.",
+                    "Fonsos and Projects can't tell which computers this computer was in sync with before the restore.",
                 )
             })?;
             let vault = switch.restore_vault(deadline).await?;
@@ -421,15 +423,12 @@ fn vault_timeout() -> HandlerError {
 pub(super) fn changed() -> HandlerError {
     HandlerError::new(
         "hub_changed",
-        "The shared list changed during restore setup.",
+        "Something changed on your main computer while this computer was getting ready to sync again.",
     )
 }
 
 fn renewing() -> HandlerError {
-    HandlerError::new(
-        RENEWING,
-        "Waiting for the new shared list to become available.",
-    )
+    HandlerError::new(RENEWING, "Waiting until this computer can sync again.")
 }
 
 fn update(code: &str) -> HandlerError {
@@ -460,10 +459,10 @@ pub(super) fn clear(health: &HealthGauges) {
 
 pub(super) fn health(health: &HealthGauges) -> Option<(&'static str, &'static str)> {
     match health.restore_hub_state.load(Ordering::Relaxed) {
-        1 => Some(("hub_seeding", "Copying shared records to a new hub.")),
+        1 => Some(("hub_seeding", "Getting this computer's Fonsos and projects ready to sync.")),
         2 => Some((BUS_UPDATE, BUS_UPDATE_SUMMARY)),
         3 => Some((VAULT_UPDATE, VAULT_UPDATE_SUMMARY)),
-        4 => Some((VAULT_CAPACITY, "Credential Vault is keeping keys for another shared list and has no room to save the previous list.")),
+        4 => Some((VAULT_CAPACITY, "Credential Vault still holds keys from an earlier sync with other computers, so it has no room to get this computer ready to sync.")),
         _ => None,
     }
 }

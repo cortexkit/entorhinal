@@ -135,7 +135,7 @@ impl OfflineCall<'_> {
         let mut answer = if check_only {
             Answer::new(
                 AnswerResult::WouldPlace,
-                format!("{subject} can be brought back from the fleet."),
+                format!("{subject} can be brought back from your other computers."),
             )
         } else {
             let _lease =

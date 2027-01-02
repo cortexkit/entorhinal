@@ -1515,7 +1515,7 @@ impl CallFailure {
                     }
                     "operator_summary_too_long" => "shorten the tag, name or label set",
                     "authority_not_cut_over" => {
-                        "Fonso identity authority has not been cut over to this registry"
+                        "Fonsos and Projects doesn't manage the Fonsos on this computer yet"
                     }
                     _ => "",
                 };
