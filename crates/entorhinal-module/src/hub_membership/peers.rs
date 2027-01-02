@@ -359,6 +359,37 @@ impl PeerKeysRead for Callosum {
             })
             .collect())
     }
+
+    async fn wrap_peers(&self) -> Result<Vec<(Option<String>, String)>, HandlerError> {
+        wrap_peers(&self.read().await?)
+    }
+}
+
+/// The vault counts a computer if it has published its wrap key, which Callosum
+/// shows to the vault alone. A vault publishes its record key together with it,
+/// and that one is public. So go by the record key: a computer that was paired
+/// but hasn't been heard from yet has neither, and naming it here would make
+/// the vault refuse the mint.
+fn wrap_peers(reply: &Value) -> Result<Vec<(Option<String>, String)>, HandlerError> {
+    Ok(reply["peers"]
+        .as_array()
+        .ok_or_else(invalid_reply)?
+        .iter()
+        .filter(|peer| {
+            peer["class"]
+                .as_str()
+                .is_none_or(|class| class == "computer")
+                && peer
+                    .pointer("/key_record/keys/fleet_record_ed25519/pub")
+                    .and_then(Value::as_str)
+                    .is_some_and(|key| fleet_record::is_hex(key, 64))
+        })
+        .filter_map(|peer| {
+            let fingerprint = peer["fingerprint"].as_str().filter(|id| box_id(id))?;
+            let id = peer["machine_id"].as_str().filter(|id| box_id(id));
+            Some((id.map(str::to_owned), fingerprint.to_owned()))
+        })
+        .collect())
 }
 
 enum PeerUpdates {
@@ -746,6 +777,30 @@ mod tests {
         assert_eq!(
             FleetDevices::decode(&json!({})).unwrap_err().code,
             "invalid_reply"
+        );
+    }
+
+    #[test]
+    fn hub_epoch_counts_only_computers_that_have_published_their_keys() {
+        let keys = json!({"keys":{
+            "fleet_record_ed25519":{"pub":"ab".repeat(32),"version":"1"},
+            "msgsig_ed25519":{"pub":"cd".repeat(32),"version":"1"}}});
+        let (heard, silent, unnamed, phone) = (
+            "11".repeat(16),
+            "22".repeat(16),
+            "33".repeat(16),
+            "44".repeat(16),
+        );
+        let reply = json!({"peers":[
+            {"fingerprint":heard,"machine_id":"aa".repeat(16),"key_record":keys},
+            // Paired through the account, but never online at the same time.
+            {"fingerprint":silent,"machine_id":"bb".repeat(16)},
+            {"fingerprint":unnamed,"key_record":keys},
+            {"fingerprint":phone,"key_record":{"keys":{"msgsig_ed25519":{"pub":"ef".repeat(32),"version":"1"}}}},
+        ]});
+        assert_eq!(
+            wrap_peers(&reply).unwrap(),
+            [(Some("aa".repeat(16)), heard), (None, unnamed)]
         );
     }
 

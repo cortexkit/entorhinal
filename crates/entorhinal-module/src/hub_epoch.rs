@@ -708,11 +708,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             ),
             None => (1, None, None, BTreeSet::new(), Vec::new()),
         };
-        let roster = timeout_at(deadline, self.log.peer_keys().fleet_peers())
+        let roster = timeout_at(deadline, self.log.peer_keys().wrap_peers())
             .await
             .map_err(|_| busy())??;
-        let mut peers: BTreeMap<_, _> = roster.iter().cloned().collect();
-        if peers.len() != roster.len()
+        let mut peers: BTreeMap<_, _> = roster
+            .iter()
+            .filter_map(|(id, fp)| Some((id.clone()?, fp.clone())))
+            .collect();
+        // Records name a computer by its machine id, so one without it can't be a
+        // recipient yet. The vault still has to hear that it's left out.
+        let unnamed: Vec<_> = roster
+            .iter()
+            .filter(|(id, _)| id.is_none())
+            .map(|(_, fp)| fp.clone())
+            .collect();
+        if peers.len() + unnamed.len() != roster.len()
             || roster
                 .iter()
                 .map(|(_, fp)| fp)
@@ -789,7 +799,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         let excluded: Vec<_> = counted
             .iter()
             .filter(|(id, _)| !peers.contains_key(*id))
-            .map(|(_, fp)| format!("fed-computer:{fp}"))
+            .map(|(_, fp)| fp)
+            .chain(&unnamed)
+            .map(|fp| format!("fed-computer:{fp}"))
             .collect();
         // Until this point the old mint is still usable, so drop it only once
         // nothing but the vault can refuse the new one.
