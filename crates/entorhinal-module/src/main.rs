@@ -421,7 +421,9 @@ mod cli_output_tests {
 /// than at each spawn site: Tokio owns those threads, so the builder is the
 /// only place that reaches all of them.
 fn build_module_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(4));
     tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
         .enable_all()
         .on_thread_start(protect_runtime_thread)
         .build()

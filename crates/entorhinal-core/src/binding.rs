@@ -46,6 +46,8 @@ use super::{
     RegistryError, RegistryStore, ResolveReply,
 };
 
+mod root_read_threads;
+
 /// Migration 3. `derived_root_parent` gains the binding a worker container was
 /// attached under, so a worktree inside it can be checked against that binding.
 pub const V3_ROOT_BINDINGS: &str = r#"
@@ -525,9 +527,8 @@ fn run_root_read<T: Send + 'static>(
             read: Arc::clone(&reading),
             value: None,
         };
-        std::thread::Builder::new()
-            .name("root-read".into())
-            .spawn(move || {
+        root_read_threads::THREADS
+            .start(move || {
                 #[cfg(any(test, feature = "test-fixtures"))]
                 {
                     let hook = ROOT_READ_HOOKS.lock().unwrap().remove(&worker.root);
